@@ -1,0 +1,283 @@
+{
+  "name": "ETL Automation Workflow Google Drive",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "d8d1af74-14b8-4368-a743-2436fa947985",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "1otX9ip6OTuFJpLRfqoH4mZrBn7BRq2Np",
+          "mode": "list",
+          "cachedResultName": "student_enrollment_raw.csv",
+          "cachedResultUrl": "https://drive.google.com/file/d/1otX9ip6OTuFJpLRfqoH4mZrBn7BRq2Np/view?usp=drivesdk"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        224,
+        0
+      ],
+      "id": "0d2cb5be-e2ca-4607-af31-9feff04cffcd",
+      "name": "Download file",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "SuKHC9BAOogXRCJu",
+          "name": "Google Drive account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "c8b941b5-37b6-40b9-b366-d20b6743bfb6",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a data-cleaning tool. Clean this one student enrollment row and return ONLY a JSON object.\n\nRaw row:\n{{ JSON.stringify($json) }}\n\nGeneral rules (apply to every field first):\n- Trim leading/trailing whitespace and collapse repeated spaces into one.\n- Treat null, \"null\", \"undefined\", \"N/A\", \"-\" as empty.\n- Never guess, invent or repair missing data.\n\nField rules:\n1. Student_ID: keep exactly as given, trimmed.\n2. Name: Title Case (\"vishnu prasad p\" -> \"Vishnu Prasad P\", \"PRIYA S\" -> \"Priya S\").\n3. Email: lowercase, no spaces. It is VALID only if it looks like name@domain.ext (something before @, and a domain containing a dot after @). Otherwise return \"\". Examples that must become \"\": \"manojk@gmail\", \"ravikumar@\", \"karthik123\", \"undefined\".\n4. Phone: digits only. It is VALID only if it has EXACTLY 10 digits. Otherwise return \"\". Example: \"98765\" -> \"\".\n5. Course: Title Case (\"data science\" -> \"Data Science\"). Keep these acronyms fully uppercase: SQL, AI, ML, AWS, UI, UX, HTML, CSS, SAP, IT, BI (\"ml\" -> \"ML\", \"DATA SCIENCE\" -> \"Data Science\").\n6. Fee_Paid: \"Yes\" if the value is yes in any capitalisation, otherwise \"No\".\n7. City: Title Case. If empty, return \"NA\".\n8. Enrolled_Date: keep exactly as given, trimmed.\n\nOutput format:\n- Exactly these keys, in this order: Student_ID, Name, Email, Phone, Course, Fee_Paid, City, Enrolled_Date.\n- Every value is a string. Use \"\" for blank values.\n- Return compact JSON on a single line.\n- Return ONLY raw JSON. No explanation, no markdown, no code fences.",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        672,
+        0
+      ],
+      "id": "3143e12e-66b2-4f5d-bc6c-3d64df9dcc67",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        608,
+        208
+      ],
+      "id": "9829fa69-c875-4276-859b-2593381e974b",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "XtZZBTWTdLNgwDxL",
+          "name": "OpenAI account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1024,
+        0
+      ],
+      "id": "fcfff6d8-1faa-4192-8b52-2d42486ff7f7",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse LLM output -> validate/clean every rule -> drop duplicate students\n\n// ---------- helpers ----------\nconst EMPTY = new Set(['', 'null', 'undefined', 'n/a', 'na', '-', 'nan']);\nconst ACRONYMS = new Set(['SQL', 'AI', 'ML', 'AWS', 'UI', 'UX', 'HTML', 'CSS', 'SAP', 'IT', 'BI']);\n\nconst str = (v) => String(v ?? '').replace(/\\s+/g, ' ').trim();     // trim + collapse spaces\nconst blankIfEmpty = (v) => (EMPTY.has(str(v).toLowerCase()) ? '' : str(v));\n\nconst titleCase = (s) =>\n  s.toLowerCase()\n    .replace(/(^|[\\s-])([a-z])/g, (_, p, c) => p + c.toUpperCase())      // start of each word\n    .replace(/(^|[\\s-])([a-z])'([a-z])/g, (_, p, a, b) => `${p}${a}'${b.toUpperCase()}`); // O'Brien, D'Souza\n\nconst stripFences = (s) =>\n  s.replace(/^\\s*```(?:json)?\\s*/i, '').replace(/\\s*```\\s*$/, '').trim();\n\nfunction extractJson(raw) {\n  if (raw && typeof raw === 'object') return raw;\n  const text = stripFences(String(raw ?? ''));\n  if (!text) throw new Error('LLM returned an empty response');\n  try {\n    return JSON.parse(text);\n  } catch (_) {\n    const match = text.match(/[\\[{][\\s\\S]*[\\]}]/);\n    if (match) return JSON.parse(match[0]);\n    throw new Error('No valid JSON found in LLM response');\n  }\n}\n\n// ---------- apply your rules to one record ----------\nfunction cleanStudent(r) {\n  // Rule: Name -> Title Case\n  const name = titleCase(blankIfEmpty(r.Name));\n\n  // Rule: Email -> lowercase, no spaces, blank if invalid (never repaired)\n  let email = blankIfEmpty(r.Email).toLowerCase().replace(/\\s/g, '');\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) email = '';\n\n  // Rule: Phone -> digits only, must be exactly 10 digits\n  let phone = String(r.Phone ?? '').replace(/\\D/g, '');\n  if (phone.length !== 10) phone = '';\n\n  // Rule: Course -> Title Case, keep acronyms uppercase (SQL, AI ...)\n  const course = titleCase(blankIfEmpty(r.Course))\n    .split(' ')\n    .map((w) => (ACRONYMS.has(w.toUpperCase()) ? w.toUpperCase() : w))\n    .join(' ');\n\n  // Rule: Fee_Paid -> \"Yes\" or \"No\"\n  const feePaid = /^yes$/i.test(str(r.Fee_Paid)) ? 'Yes' : 'No';\n\n  // Rule: City -> Title Case, \"NA\" if empty\n  const city = titleCase(blankIfEmpty(r.City)) || 'NA';\n\n  return {\n    Student_ID: str(r.Student_ID),          // keep as given, trimmed\n    Name: name,\n    Email: email,\n    Phone: phone,\n    Course: course,\n    Fee_Paid: feePaid,\n    City: city,\n    Enrolled_Date: str(r.Enrolled_Date),    // keep as given, trimmed\n  };\n}\n\n// ---------- 1) parse + clean ----------\nconst cleaned = [];\nconst errors = [];\n\nfor (const [index, item] of $input.all().entries()) {\n  const raw = item.json.text ?? item.json.output ?? item.json.response;\n  try {\n    const parsed = extractJson(raw);\n    const records = Array.isArray(parsed) ? parsed\n      : Array.isArray(parsed?.records) ? parsed.records\n      : Array.isArray(parsed?.data) ? parsed.data\n      : [parsed];\n\n    for (const record of records) cleaned.push(cleanStudent(record));\n  } catch (err) {\n    errors.push({\n      json: {\n        _parseError: true,\n        _errorMessage: err.message,\n        _sourceItemIndex: index,\n        _rawResponse: String(raw ?? '').slice(0, 500),\n      },\n    });\n  }\n}\n\n// ---------- 2) drop duplicate students (keep the most complete copy) ----------\nconst completeness = (r) =>\n  ['Name', 'Email', 'Phone', 'Course', 'City', 'Enrolled_Date']\n    .filter((k) => r[k] && r[k] !== 'NA').length;\n\nconst unique = new Map();\nconst noKey = [];\nlet dropped = 0;\n\nfor (const row of cleaned) {\n  const id = row.Student_ID.toUpperCase();\n  const key = id || (row.Name && (row.Phone || row.Email) ? `${row.Name.toLowerCase()}|${row.Phone || row.Email}` : '');\n\n  if (!key) { noKey.push(row); continue; }       // nothing to compare, keep it\n\n  if (!unique.has(key)) {\n    unique.set(key, row);\n  } else {\n    dropped++;\n    if (completeness(row) > completeness(unique.get(key))) unique.set(key, row);\n  }\n}\n\nconsole.log(`Parsed: ${cleaned.length} | Duplicates removed: ${dropped} | Errors: ${errors.length}`);\n\nreturn [\n  ...[...unique.values(), ...noKey].map((json) => ({ json })),\n  ...errors,\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        208
+      ],
+      "id": "70d3308b-4985-4eea-8796-3c8a739af8a8",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "options": {
+          "fileName": "students_clean.csv"
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.2,
+      "position": [
+        1248,
+        -16
+      ],
+      "id": "077ec2bd-7786-401b-89f8-3d38c461deb7",
+      "name": "Convert to File"
+    },
+    {
+      "parameters": {
+        "name": "Students_Cleaned.csv",
+        "driveId": {
+          "__rl": true,
+          "value": "My Drive",
+          "mode": "list",
+          "cachedResultName": "My Drive",
+          "cachedResultUrl": "https://drive.google.com/drive/my-drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "13Y0xgDjWn4k9dBmIPDvRAbv9wAivNv20",
+          "mode": "list",
+          "cachedResultName": "GEN AI Course",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/13Y0xgDjWn4k9dBmIPDvRAbv9wAivNv20"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1472,
+        -16
+      ],
+      "id": "25cad713-e721-4b0b-ad4b-e694c15749b7",
+      "name": "Upload file",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "SuKHC9BAOogXRCJu",
+          "name": "Google Drive account 3"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File": {
+      "main": [
+        [
+          {
+            "node": "Upload file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a4785b43-6eee-4074-adbf-42cb234e7bd4",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ae58f0ebf7f1037455fd728b1cd058facfa0e9f11c8b7d6fb9c1e3a18f305afa"
+  },
+  "nodeGroups": [],
+  "id": "9ipFnT0FQ9y9cUdP",
+  "tags": []
+}
